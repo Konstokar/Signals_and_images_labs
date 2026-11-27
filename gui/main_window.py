@@ -1,10 +1,14 @@
 from pathlib import Path
 
+from PySide6.QtCore import QUrl
+from PySide6.QtWidgets import QSlider
+from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
+from PySide6.QtMultimediaWidgets import QVideoWidget
 import cv2
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from image.histogram import create_histogram_figure
 from PIL import Image
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QEvent
 from PySide6.QtGui import QPixmap, QImage
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QLabel, QPushButton, QFileDialog,
@@ -12,6 +16,9 @@ from PySide6.QtWidgets import (
     QMessageBox, QScrollArea, QTabWidget, QComboBox,
     QDoubleSpinBox, QSpinBox, QLineEdit, QGridLayout,
     QCheckBox, QApplication,
+    QAbstractSpinBox,
+    QTextEdit,
+    QPlainTextEdit,
 )
 from image.morphology import (
     SUPPORTED_OPERATIONS,
@@ -43,46 +50,91 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
 
-        self.setWindowTitle("Лабораторная работа №1 — Обработка изображений")
+        self.setWindowTitle(
+            "Лабораторная работа №1 — Обработка изображений"
+        )
+
         self.resize(1250, 800)
+        self.setMinimumSize(850, 550)
 
         self.original_image = None
         self.current_image = None
         self.current_file_path = None
 
+        # История изменений изображения.
+        self.image_history = []
+        self.max_history = 50
+
+        # Данные предпросмотра видео.
+        self.video_path = None
+        self.video_preview_pixmap = None
+
         self._create_interface()
+
+        # Перехват Ctrl+Z с сохранением стандартной
+        # отмены текста в полях ввода.
+        QApplication.instance().installEventFilter(self)
 
     def _create_interface(self):
         central = QWidget()
         self.setCentralWidget(central)
-        main_layout = QHBoxLayout(central)
 
+        main_layout = QHBoxLayout(central)
+        main_layout.setContentsMargins(8, 8, 8, 8)
+        main_layout.setSpacing(8)
+
+        # Левая область — просмотр изображения.
         image_layout = QVBoxLayout()
 
         self.image_label = QLabel("Загрузите изображение")
-        self.image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.image_label.setMinimumSize(400, 300)
-        self.image_label.setStyleSheet(
-            "QLabel { background-color: #252525; color: #dddddd; }"
+
+        self.image_label.setAlignment(
+            Qt.AlignmentFlag.AlignCenter
         )
+
+        self.image_label.setMinimumSize(0, 0)
+
+        self.image_label.setStyleSheet("""
+            QLabel {
+                background-color: #252525;
+                color: #dddddd;
+            }
+        """)
 
         self.scroll_area = QScrollArea()
         self.scroll_area.setWidget(self.image_label)
         self.scroll_area.setWidgetResizable(True)
 
-        self.open_button = QPushButton("Открыть изображение")
-        self.open_button.clicked.connect(self.open_image)
+        self.open_button = QPushButton(
+            "Открыть изображение"
+        )
+        self.open_button.clicked.connect(
+            self.open_image
+        )
 
-        self.reset_button = QPushButton("Сбросить изменения")
-        self.reset_button.clicked.connect(self.reset_image)
+        self.reset_button = QPushButton(
+            "Сбросить изменения"
+        )
+        self.reset_button.clicked.connect(
+            self.reset_image
+        )
 
-        image_layout.addWidget(self.scroll_area, stretch=1)
+        image_layout.addWidget(
+            self.scroll_area,
+            stretch=1
+        )
+
         image_layout.addWidget(self.open_button)
         image_layout.addWidget(self.reset_button)
 
-        right_layout = QVBoxLayout()
+        # Правая область — информация и вкладки.
+        right_content = QWidget()
+        right_layout = QVBoxLayout(right_content)
 
-        info_group = QGroupBox("Информация об изображении")
+        info_group = QGroupBox(
+            "Информация об изображении"
+        )
+
         info_layout = QFormLayout(info_group)
         self.info_labels = {}
 
@@ -98,24 +150,161 @@ class MainWindow(QMainWindow):
         ]:
             label = QLabel("—")
             label.setWordWrap(True)
+
             self.info_labels[key] = label
             info_layout.addRow(title, label)
 
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._create_color_tab(), "Цветовые модели")
-        self.tabs.addTab(self._create_transform_tab(), "Преобразования")
-        self.tabs.addTab(self._create_histogram_tab(), "Гистограммы")
-        self.tabs.addTab(self._create_morphology_tab(), "Морфология")
-        self.tabs.addTab(self._create_filter_tab(), "Фильтры")
-        self.tabs.addTab(self._create_edges_tab(), "Контуры")
-        self.tabs.addTab(self._create_features_tab(), "Ключевые точки")
-        self.tabs.addTab(self._create_video_tab(), "Видео")
+
+        self.tabs.addTab(
+            self._create_color_tab(),
+            "Цветовые модели"
+        )
+
+        self.tabs.addTab(
+            self._create_transform_tab(),
+            "Преобразования"
+        )
+
+        self.tabs.addTab(
+            self._create_histogram_tab(),
+            "Гистограммы"
+        )
+
+        self.tabs.addTab(
+            self._create_morphology_tab(),
+            "Морфология"
+        )
+
+        self.tabs.addTab(
+            self._create_filter_tab(),
+            "Фильтры"
+        )
+
+        self.tabs.addTab(
+            self._create_edges_tab(),
+            "Контуры"
+        )
+
+        self.tabs.addTab(
+            self._create_features_tab(),
+            "Ключевые точки"
+        )
+
+        self.tabs.addTab(
+            self._create_video_tab(),
+            "Видео"
+        )
 
         right_layout.addWidget(info_group)
-        right_layout.addWidget(self.tabs, stretch=1)
+        right_layout.addWidget(
+            self.tabs,
+            stretch=1
+        )
 
-        main_layout.addLayout(image_layout, stretch=3)
-        main_layout.addLayout(right_layout, stretch=2)
+        # Собственная прокрутка правой панели.
+        self.right_scroll = QScrollArea()
+
+        self.right_scroll.setWidgetResizable(True)
+
+        self.right_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+
+        self.right_scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+
+        self.right_scroll.setWidget(right_content)
+        self.right_scroll.setMinimumWidth(0)
+
+        self.scroll_area.setMinimumWidth(0)
+
+        # Финальная компоновка.
+        main_layout.addLayout(
+            image_layout,
+            stretch=3
+        )
+
+        main_layout.addWidget(
+            self.right_scroll,
+            stretch=2
+        )
+
+    def _save_history(self):
+        if self.current_image is None:
+            return
+
+        self.image_history.append(
+            self.current_image.copy()
+        )
+
+        if len(self.image_history) > self.max_history:
+            self.image_history.pop(0)
+
+    def _commit_image(self, result):
+        if result is None:
+            return
+
+        self._save_history()
+
+        self.current_image = result.copy()
+
+        self._display_image(
+            self.current_image
+        )
+
+        if self.tabs.currentIndex() == 2:
+            self.update_histograms()
+
+    def undo(self):
+        if not self.image_history:
+            self.statusBar().showMessage(
+                "Нет изменений для отмены."
+            )
+            return
+
+        self.current_image = (
+            self.image_history.pop()
+        )
+
+        self._display_image(
+            self.current_image
+        )
+
+        if self.tabs.currentIndex() == 2:
+            self.update_histograms()
+
+        self.statusBar().showMessage(
+            "Последнее изменение отменено."
+        )
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.KeyPress:
+            if (
+                    event.key() == Qt.Key.Key_Z
+                    and event.modifiers()
+                    & Qt.KeyboardModifier.ControlModifier
+            ):
+                focused = QApplication.focusWidget()
+
+                # Оставляем стандартный Ctrl+Z
+                # для текстовых полей и числовых вводов.
+                if isinstance(
+                        focused,
+                        (
+                                QLineEdit,
+                                QTextEdit,
+                                QPlainTextEdit,
+                                QAbstractSpinBox,
+                        )
+                ):
+                    return False
+
+                self.undo()
+                return True
+
+        return super().eventFilter(obj, event)
 
     def _create_color_tab(self):
         tab = QWidget()
@@ -242,25 +431,44 @@ class MainWindow(QMainWindow):
 
     def open_image(self):
         file_path, _ = QFileDialog.getOpenFileName(
-            self, "Выберите изображение", "",
+            self,
+            "Выберите изображение",
+            "",
             "Изображения (*.png *.jpg *.jpeg *.bmp *.tif *.tiff *.webp)"
         )
+
         if not file_path:
             return
 
         try:
             with Image.open(file_path) as img:
                 img.load()
-                self.original_image = img.convert("RGB").copy()
 
-            self.current_image = self.original_image.copy()
+                loaded_image = img.convert("RGB").copy()
+
+            self.original_image = loaded_image.copy()
+            self.current_image = loaded_image.copy()
+
             self.current_file_path = file_path
-            self._display_image(self.current_image)
+
+            self.image_history.clear()
+
+            self._display_image(
+                self.current_image
+            )
+
             self._display_image_info(file_path)
-            self.statusBar().showMessage(f"Загружено: {Path(file_path).name}")
+
+            self.statusBar().showMessage(
+                f"Загружено: {Path(file_path).name}"
+            )
 
         except (OSError, ValueError) as exc:
-            QMessageBox.critical(self, "Ошибка загрузки", str(exc))
+            QMessageBox.critical(
+                self,
+                "Ошибка загрузки",
+                str(exc)
+            )
 
     def _display_image(self, image):
         image = image.convert("RGB")
@@ -299,21 +507,32 @@ class MainWindow(QMainWindow):
             self.info_labels[key].setText(value)
 
     def _apply_transform(self, function, *args):
-        if self.original_image is None:
+        if self.current_image is None:
             QMessageBox.information(
-                self, "Нет изображения", "Сначала загрузите изображение."
+                self,
+                "Нет изображения",
+                "Сначала загрузите изображение."
             )
             return
 
         try:
-            self.current_image = function(self.current_image, *args)
-            self._display_image(self.current_image)
-            self.statusBar().showMessage("Преобразование применено.")
-            if self.tabs.currentWidget() is not None:
-                if self.tabs.currentIndex() == 2:
-                    self.update_histograms()
+            result = function(
+                self.current_image,
+                *args
+            )
+
+            self._commit_image(result)
+
+            self.statusBar().showMessage(
+                "Преобразование применено."
+            )
+
         except (ValueError, TypeError, cv2.error) as exc:
-            QMessageBox.warning(self, "Ошибка преобразования", str(exc))
+            QMessageBox.warning(
+                self,
+                "Ошибка преобразования",
+                str(exc)
+            )
 
     def apply_brightness(self):
         self._apply_transform(adjust_brightness, self.brightness_value.value())
@@ -326,33 +545,79 @@ class MainWindow(QMainWindow):
 
     def apply_grayscale(self):
         if self.current_image is None:
-            QMessageBox.information(self, "Нет изображения", "Сначала загрузите изображение.")
+            QMessageBox.information(
+                self,
+                "Нет изображения",
+                "Сначала загрузите изображение."
+            )
             return
-        self.current_image = to_grayscale(self.current_image)
-        self._display_image(self.current_image)
+
+        result = to_grayscale(
+            self.current_image
+        )
+
+        self._commit_image(result)
+
+        self.statusBar().showMessage(
+            "Изображение преобразовано в градации серого."
+        )
 
     def apply_linear_correction(self):
         if self.current_image is None:
-            QMessageBox.information(self, "Нет изображения", "Сначала загрузите изображение.")
+            QMessageBox.information(
+                self,
+                "Нет изображения",
+                "Сначала загрузите изображение."
+            )
             return
+
         try:
-            self.current_image = linear_correction(
+            result = linear_correction(
                 self.current_image,
                 self.black_point.value(),
-                self.white_point.value(),
+                self.white_point.value()
             )
-            self._display_image(self.current_image)
+
+            self._commit_image(result)
+
+            self.statusBar().showMessage(
+                "Линейная коррекция применена."
+            )
+
         except ValueError as exc:
-            QMessageBox.warning(self, "Ошибка коррекции", str(exc))
+            QMessageBox.warning(
+                self,
+                "Ошибка коррекции",
+                str(exc)
+            )
 
     def apply_gamma_correction(self):
         if self.current_image is None:
-            QMessageBox.information(self, "Нет изображения", "Сначала загрузите изображение.")
+            QMessageBox.information(
+                self,
+                "Нет изображения",
+                "Сначала загрузите изображение."
+            )
             return
-        self.current_image = nonlinear_correction(
-            self.current_image, self.gamma_value.value()
-        )
-        self._display_image(self.current_image)
+
+        try:
+            result = nonlinear_correction(
+                self.current_image,
+                self.gamma_value.value()
+            )
+
+            self._commit_image(result)
+
+            self.statusBar().showMessage(
+                "Гамма-коррекция применена."
+            )
+
+        except ValueError as exc:
+            QMessageBox.warning(
+                self,
+                "Ошибка коррекции",
+                str(exc)
+            )
 
     def convert_pixel_color(self):
         try:
@@ -374,14 +639,31 @@ class MainWindow(QMainWindow):
     def reset_image(self):
         if self.original_image is None:
             return
-        self.current_image = self.original_image.copy()
-        self._display_image(self.current_image)
-        self.statusBar().showMessage("Исходное изображение восстановлено.")
+
+        self.image_history.clear()
+
+        self.current_image = (
+            self.original_image.copy()
+        )
+
+        self._display_image(
+            self.current_image
+        )
+
+        self.statusBar().showMessage(
+            "Исходное изображение восстановлено."
+        )
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+
         if self.current_image is not None:
-            self._display_image(self.current_image)
+            self._display_image(
+                self.current_image
+            )
+
+        if self.video_preview_pixmap is not None:
+            self._display_video_preview()
 
 
     def _create_histogram_tab(self):
@@ -522,12 +804,11 @@ class MainWindow(QMainWindow):
         return tab
 
     def apply_morphology_operation(self):
-
         if self.current_image is None:
             QMessageBox.information(
                 self,
                 "Нет изображения",
-                "Сначала загрузите изображение.",
+                "Сначала загрузите изображение."
             )
             return
 
@@ -536,24 +817,20 @@ class MainWindow(QMainWindow):
                 self.current_image,
                 self.morphology_operation.currentText(),
                 self.morphology_kernel_size.value(),
-                self.morphology_iterations.value(),
+                self.morphology_iterations.value()
             )
 
-            self.current_image = result
-            self._display_image(result)
+            self._commit_image(result)
 
             self.statusBar().showMessage(
                 "Морфологическая операция применена."
             )
 
-            if self.tabs.currentIndex() == 2:
-                self.update_histograms()
-
         except (ValueError, TypeError, cv2.error) as exc:
             QMessageBox.warning(
                 self,
                 "Ошибка морфологической обработки",
-                str(exc),
+                str(exc)
             )
 
     def _create_filter_tab(self):
@@ -637,12 +914,11 @@ class MainWindow(QMainWindow):
             self.filter_kernel_size.setValue(3)
 
     def apply_selected_filter(self):
-
         if self.current_image is None:
             QMessageBox.information(
                 self,
                 "Нет изображения",
-                "Сначала загрузите изображение.",
+                "Сначала загрузите изображение."
             )
             return
 
@@ -652,21 +928,21 @@ class MainWindow(QMainWindow):
                 filter_name=self.filter_selector.currentText(),
                 kernel_size=self.filter_kernel_size.value(),
                 strength=self.filter_strength.value(),
-                direction=self.filter_direction.currentText(),
+                direction=self.filter_direction.currentText()
             )
 
-            self.current_image = result
-            self._display_image(result)
+            self._commit_image(result)
 
             self.statusBar().showMessage(
-                f"Применён фильтр: {self.filter_selector.currentText()}."
+                f"Применён фильтр: "
+                f"{self.filter_selector.currentText()}."
             )
 
         except (ValueError, TypeError, cv2.error) as exc:
             QMessageBox.warning(
                 self,
                 "Ошибка фильтрации",
-                str(exc),
+                str(exc)
             )
 
     def _create_edges_tab(self):
@@ -752,12 +1028,11 @@ class MainWindow(QMainWindow):
         self.roberts_threshold.setEnabled(is_roberts)
 
     def apply_edge_detector(self):
-
         if self.current_image is None:
             QMessageBox.information(
                 self,
                 "Нет изображения",
-                "Сначала загрузите изображение.",
+                "Сначала загрузите изображение."
             )
             return
 
@@ -768,21 +1043,23 @@ class MainWindow(QMainWindow):
                 low_threshold=self.canny_low_threshold.value(),
                 high_threshold=self.canny_high_threshold.value(),
                 roberts_threshold=self.roberts_threshold.value(),
-                blur_size=int(self.canny_blur_size.currentText()),
+                blur_size=int(
+                    self.canny_blur_size.currentText()
+                )
             )
 
-            self.current_image = result
-            self._display_image(result)
+            self._commit_image(result)
 
             self.statusBar().showMessage(
-                f"Обнаружение границ: {self.edge_detector.currentText()}."
+                f"Обнаружение границ: "
+                f"{self.edge_detector.currentText()}."
             )
 
         except (ValueError, TypeError, cv2.error) as exc:
             QMessageBox.warning(
                 self,
                 "Ошибка обнаружения границ",
-                str(exc),
+                str(exc)
             )
 
     def _create_features_tab(self):
@@ -843,12 +1120,11 @@ class MainWindow(QMainWindow):
         return tab
 
     def apply_feature_detector(self):
-
         if self.current_image is None:
             QMessageBox.information(
                 self,
                 "Нет изображения",
-                "Сначала загрузите изображение.",
+                "Сначала загрузите изображение."
             )
             return
 
@@ -857,18 +1133,18 @@ class MainWindow(QMainWindow):
                 self.current_image,
                 self.feature_detector.currentText(),
                 self.feature_max_points.value(),
-                self.feature_threshold.value(),
+                self.feature_threshold.value()
             )
 
-            self.current_image = result
-            self._display_image(result)
+            self._commit_image(result)
 
             self.feature_result_label.setText(
                 f"Обнаружено ключевых точек: {count}"
             )
 
             self.statusBar().showMessage(
-                f"Детектор {self.feature_detector.currentText()}: "
+                f"Детектор "
+                f"{self.feature_detector.currentText()}: "
                 f"{count} точек."
             )
 
@@ -876,8 +1152,42 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(
                 self,
                 "Ошибка обнаружения точек",
-                str(exc),
+                str(exc)
             )
+
+    def toggle_video_playback(self):
+        if not self.video_path:
+            QMessageBox.information(
+                self,
+                "Нет видео",
+                "Сначала выберите видеоролик."
+            )
+            return
+
+        if (
+                self.media_player.playbackState()
+                == QMediaPlayer.PlaybackState.PlayingState
+        ):
+            self.media_player.pause()
+        else:
+            self.media_player.play()
+
+    def _update_video_play_button(self, state):
+        if state == QMediaPlayer.PlaybackState.PlayingState:
+            self.video_play_button.setText("Ⅱ")
+        else:
+            self.video_play_button.setText("▶")
+
+    def _update_video_position(self, position):
+        self.video_position_slider.setValue(position)
+
+    def _update_video_duration(self, duration):
+        self.video_position_slider.setRange(
+            0,
+            duration
+        )
+
+
 
     def find_similar_images(self):
 
@@ -927,9 +1237,84 @@ class MainWindow(QMainWindow):
         tab = QWidget()
         layout = QVBoxLayout(tab)
 
+        # Область воспроизведения видео.
+        self.video_widget = QVideoWidget()
+
+        self.video_widget.setMinimumHeight(180)
+
+        self.video_widget.setStyleSheet("""
+            QVideoWidget {
+                background-color: #252525;
+            }
+        """)
+
+        layout.addWidget(self.video_widget)
+
+        # Медиаплеер.
+        self.media_player = QMediaPlayer(self)
+
+        self.audio_output = QAudioOutput(self)
+
+        self.media_player.setAudioOutput(
+            self.audio_output
+        )
+
+        self.media_player.setVideoOutput(
+            self.video_widget
+        )
+
+        # Кнопки управления.
+        video_controls = QHBoxLayout()
+
+        self.video_play_button = QPushButton("▶")
+
+        self.video_play_button.clicked.connect(
+            self.toggle_video_playback
+        )
+
+        self.video_stop_button = QPushButton("■")
+
+        self.video_stop_button.clicked.connect(
+            self.media_player.stop
+        )
+
+        video_controls.addWidget(self.video_play_button)
+        video_controls.addWidget(self.video_stop_button)
+
+        # Ползунок перемотки.
+        self.video_position_slider = QSlider(
+            Qt.Orientation.Horizontal
+        )
+
+        self.video_position_slider.setRange(0, 0)
+
+        self.video_position_slider.sliderMoved.connect(
+            self.media_player.setPosition
+        )
+
+        video_controls.addWidget(
+            self.video_position_slider,
+            stretch=1
+        )
+
+        layout.addLayout(video_controls)
+
+        # Подключение событий плеера.
+        self.media_player.positionChanged.connect(
+            self._update_video_position
+        )
+
+        self.media_player.durationChanged.connect(
+            self._update_video_duration
+        )
+
+        self.media_player.playbackStateChanged.connect(
+            self._update_video_play_button
+        )
+
         description = QLabel(
-            "Сравнение двух методов обнаружения движения: MOG2 "
-            "и разности соседних кадров. Можно сохранить маску "
+            "Метод обнаружения движения: MOG2 "
+            ". Можно сохранить маску "
             "и видео с красным наложением на исходный ролик."
         )
         description.setWordWrap(True)
@@ -948,7 +1333,6 @@ class MainWindow(QMainWindow):
         self.video_algorithm = QComboBox()
         self.video_algorithm.addItems([
             "MOG2",
-            "Разность соседних кадров",
         ])
         self.video_algorithm.currentTextChanged.connect(
             self._update_video_algorithm_controls
@@ -1110,37 +1494,60 @@ class MainWindow(QMainWindow):
         self.video_mog2_group.setVisible(is_mog2)
         self.video_difference_group.setVisible(not is_mog2)
 
-
-
     def open_video(self):
         path, _ = QFileDialog.getOpenFileName(
             self,
             "Выберите видео",
             "",
-            "Видео (*.mp4 *.avi *.mov *.mkv *.m4v *.wmv)",
+            "Видео (*.mp4 *.avi *.mov *.mkv *.m4v *.wmv)"
         )
 
         if not path:
             return
 
+        # Проверяем возможность открытия через OpenCV,
+        # поскольку этот файл также используется алгоритмами.
         capture = cv2.VideoCapture(path)
 
         if not capture.isOpened():
             capture.release()
+
             QMessageBox.warning(
                 self,
                 "Ошибка открытия",
-                "OpenCV не смог открыть выбранный видеофайл.",
+                "Не удалось открыть выбранный видеофайл."
             )
             return
 
-        width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
-        height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        fps = capture.get(cv2.CAP_PROP_FPS)
-        frames = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+        width = int(
+            capture.get(cv2.CAP_PROP_FRAME_WIDTH)
+        )
+
+        height = int(
+            capture.get(cv2.CAP_PROP_FRAME_HEIGHT)
+        )
+
+        fps = capture.get(
+            cv2.CAP_PROP_FPS
+        )
+
+        frames = int(
+            capture.get(cv2.CAP_PROP_FRAME_COUNT)
+        )
+
         capture.release()
 
+        # Запоминаем путь для алгоритмов OpenCV.
         self.video_path = path
+
+        # Загружаем видео в медиаплеер.
+        self.media_player.stop()
+
+        self.media_player.setSource(
+            QUrl.fromLocalFile(path)
+        )
+
+        self.video_position_slider.setValue(0)
 
         self.video_path_label.setText(
             f"Файл: {Path(path).name}\n"
@@ -1149,8 +1556,9 @@ class MainWindow(QMainWindow):
         )
 
         self.video_result_label.setText(
-            "Видео готово к обработке."
+            "Видео готово к воспроизведению и обработке."
         )
+
         self.statusBar().showMessage(
             f"Выбрано видео: {Path(path).name}"
         )
